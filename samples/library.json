@@ -1,0 +1,12 @@
+[
+  {"id": "r1", "type": "article-journal", "title": "Tidal Mixing in Small Lakes", "DOI": "10.1000/lake.2024.001",
+   "author": [{"family": "Okafor", "given": "Ada"}, {"family": "Lindqvist", "given": "Per"}]},
+  {"id": "r2", "type": "paper-conference", "title": "A Gentle Method for Sorting Pebbles", "URL": "https://arxiv.org/abs/2403.01234v2",
+   "author": [{"family": "Marsh", "given": "Ilse"}, {"family": "Tanaka", "given": "Ken"}, {"family": "Quist", "given": "Omar"}]},
+  {"id": "r3", "type": "article-journal", "title": "Counting Birds from Sound", "DOI": "10.48550/arXiv.2209.04567",
+   "author": [{"literal": "Northern Birds Group"}]},
+  {"id": "r4", "type": "book", "title": "Notes on Imaginary Harbours",
+   "author": [{"family": "Vega", "given": "Lucia"}]},
+  {"id": "r5", "type": "article-journal", "title": "Slow Rivers and Fast Clocks", "DOI": "10.1000/river.2023.77",
+   "author": [{"family": "Brandt", "given": "Mia"}, {"family": "Osei", "given": "Kofi"}]}
+]
