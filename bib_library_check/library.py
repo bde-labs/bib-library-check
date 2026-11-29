@@ -1,0 +1,98 @@
+import json
+import re
+import unicodedata
+from typing import Dict, List, NamedTuple, Optional, Set
+
+from bib_library_check.load import InputError
+
+DOI_PREFIX = re.compile(r"\A(?:https?://(?:dx\.)?doi\.org/|doi:)", re.IGNORECASE)
+ARXIV_DOI = re.compile(r"\A10\.48550/arxiv\.(.+)\Z", re.IGNORECASE)
+ARXIV_URL = re.compile(r"arxiv\.org/abs/([^\s?#]+)", re.IGNORECASE)
+VERSION = re.compile(r"v[0-9]+\Z")
+
+
+class Record(NamedTuple):
+    title: str
+    title_norm: str
+    doi: str
+    arxiv: List[str]
+    families: Set[str]
+
+
+def normalize(text: str) -> str:
+    cleaned = re.sub(r"\\[A-Za-z]+", "", text)
+    cleaned = cleaned.replace("{", "").replace("}", "")
+    cleaned = unicodedata.normalize("NFKC", cleaned).casefold()
+    return re.sub(r"[\W_]+", " ", cleaned).strip()
+
+
+def ascii_lower(text: str) -> str:
+    return "".join(ch.lower() if "A" <= ch <= "Z" else ch for ch in text)
+
+
+def clean_doi(text: str) -> str:
+    return DOI_PREFIX.sub("", text.strip(), count=1)
+
+
+def strip_version(arxiv_id: str) -> str:
+    return VERSION.sub("", arxiv_id)
+
+
+def arxiv_from_doi(doi: str) -> Optional[str]:
+    m = ARXIV_DOI.match(doi)
+    return m.group(1) if m else None
+
+
+def arxiv_from_url(url: str) -> Optional[str]:
+    m = ARXIV_URL.search(url)
+    return m.group(1) if m else None
+
+
+def text_field(item: Dict[str, object], name: str) -> str:
+    value = item.get(name)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise InputError("library item has a wrong field type")
+    return value
+
+
+def family_names(item: Dict[str, object]) -> Set[str]:
+    authors = item.get("author")
+    if authors is None:
+        return set()
+    if not isinstance(authors, list):
+        raise InputError("library item has a wrong field type")
+    found: Set[str] = set()
+    for author in authors:
+        if not isinstance(author, dict):
+            raise InputError("library item has a wrong field type")
+        family = text_field(author, "family")
+        literal = text_field(author, "literal")
+        name = normalize(family if family else literal)
+        if name:
+            found.add(name)
+    return found
+
+
+def load_library(text: str) -> List[Record]:
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        raise InputError("library is not valid JSON")
+    if not isinstance(data, list):
+        raise InputError("library is not a JSON list")
+    records: List[Record] = []
+    for item in data:
+        if not isinstance(item, dict):
+            raise InputError("library item is not an object")
+        title = text_field(item, "title")
+        doi = clean_doi(text_field(item, "DOI"))
+        ids: List[str] = []
+        from_doi = arxiv_from_doi(doi)
+        from_url = arxiv_from_url(text_field(item, "URL"))
+        for found in (from_doi, from_url):
+            if found:
+                ids.append(ascii_lower(strip_version(found)))
+        records.append(Record(title, normalize(title), ascii_lower(doi), ids, family_names(item)))
+    return records
