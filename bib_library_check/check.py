@@ -1,0 +1,212 @@
+import re
+from typing import Dict, List, NamedTuple, Optional, Tuple
+
+from bib_library_check.bibtex import Entry, show
+from bib_library_check.library import (
+    Record,
+    ascii_lower,
+    arxiv_from_doi,
+    arxiv_from_url,
+    clean_doi,
+    normalize,
+    strip_version,
+)
+
+XRUN = re.compile(r"(?<![A-Za-z])[Xx]{3,}(?![A-Za-z])")
+NEW_ID = re.compile(r"\A([0-9]{2})([0-9]{2})\.([0-9]+)(?:v([0-9]+))?\Z")
+OLD_ID = re.compile(r"\A[a-z\-]+(?:\.[A-Z]{2})?/[0-9]{7}(?:v[0-9]+)?\Z")
+ARXIV_PREFIX = re.compile(r"\Aarxiv:", re.IGNORECASE)
+PLACEHOLDER_NAMES = {"Firstname Lastname", "First Last", "Lastname, Firstname", "Last, First"}
+SPACE = re.compile(r"\s+")
+
+
+class Line(NamedTuple):
+    info: bool
+    rule: str
+    key: str
+    detail: str
+
+
+def id_problem(raw: str) -> Optional[str]:
+    if XRUN.search(raw):
+        return "placeholder digits (three or more X)"
+    m = NEW_ID.match(raw)
+    if m:
+        month = int(m.group(2))
+        yymm = int(m.group(1) + m.group(2))
+        if month < 1 or month > 12:
+            return "month is not 01 to 12"
+        if yymm >= 1501:
+            if len(m.group(3)) != 5:
+                return "number must have 5 digits from 1501"
+        elif 704 <= yymm <= 1412:
+            if len(m.group(3)) != 4:
+                return "number must have 4 digits from 0704 to 1412"
+        else:
+            return "arXiv ids start at 0704"
+        if m.group(4) is not None and not m.group(4).strip("0"):
+            return "version v0 is not allowed"
+        return None
+    if OLD_ID.match(raw):
+        return None
+    return "not an arXiv identifier"
+
+
+def author_names(value: str) -> List[str]:
+    value = SPACE.sub(" ", value)
+    names: List[str] = []
+    start = depth = i = 0
+    while i < len(value):
+        if value[i] == "\\" and i + 1 < len(value):
+            i += 2
+            continue
+        if value[i] == "{":
+            depth += 1
+        elif value[i] == "}":
+            depth = max(0, depth - 1)
+        elif depth == 0 and value.startswith(" and ", i):
+            names.append(value[start:i].strip())
+            i += 5
+            start = i
+            continue
+        i += 1
+    names.append(value[start:].strip())
+    return [name for name in names if name and name != "others"]
+
+
+def family_of(name: str) -> str:
+    if name.startswith("{") and name.endswith("}"):
+        depth = 0
+        i = 0
+        while i < len(name):
+            char = name[i]
+            if char == "\\" and i + 1 < len(name):
+                i += 2
+                continue
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    if i == len(name) - 1:
+                        return name[1:-1]
+                    break
+            i += 1
+    if "," in name:
+        return name.split(",", 1)[0]
+    return name.split(" ")[-1]
+
+
+def arxiv_ids(fields: Dict[str, str]) -> List[str]:
+    found: List[str] = []
+    if "eprint" in fields:
+        found.append(ARXIV_PREFIX.sub("", fields["eprint"].strip(), count=1))
+    if "doi" in fields:
+        from_doi = arxiv_from_doi(clean_doi(fields["doi"]))
+        if from_doi:
+            found.append(from_doi)
+    if "url" in fields:
+        from_url = arxiv_from_url(fields["url"])
+        if from_url:
+            found.append(from_url)
+    return found
+
+
+def id_lines(entry: Entry) -> List[Line]:
+    out: List[Line] = []
+    key = entry.key
+    fields = entry.fields
+    if "eprint" in fields:
+        raw = ARXIV_PREFIX.sub("", fields["eprint"].strip(), count=1)
+        problem = id_problem(raw)
+        if problem:
+            out.append(Line(False, "placeholder-or-malformed-id", key, "eprint %s: %s" % (show(raw), problem)))
+        elif OLD_ID.match(raw):
+            out.append(Line(True, "old-style-id", key, "eprint %s is an old-style arXiv id" % show(raw)))
+    if "doi" in fields:
+        doi = clean_doi(fields["doi"])
+        problem = None
+        if SPACE.search(doi):
+            problem = "DOI has whitespace"
+        elif XRUN.search(doi):
+            problem = "placeholder digits (three or more X)"
+        elif "/" not in doi:
+            problem = 'DOI has no "/"'
+        elif doi.split("/", 1)[1] == "":
+            problem = 'DOI has an empty suffix after "/"'
+        else:
+            inner = arxiv_from_doi(doi)
+            if inner:
+                problem = id_problem(inner)
+        if problem:
+            out.append(Line(False, "placeholder-or-malformed-id", key, "doi %s: %s" % (show(doi), problem)))
+        elif not doi.startswith("10."):
+            out.append(Line(True, "non-10-prefix", key, "doi %s does not start with 10." % show(doi)))
+    if "url" in fields:
+        inner = arxiv_from_url(fields["url"])
+        if inner:
+            problem = id_problem(inner)
+            if problem:
+                out.append(Line(False, "placeholder-or-malformed-id", key, "url %s: %s" % (show(inner), problem)))
+            elif OLD_ID.match(inner):
+                out.append(Line(True, "old-style-id", key, "url %s is an old-style arXiv id" % show(inner)))
+    if "author" in fields:
+        for name in author_names(fields["author"]):
+            if name in PLACEHOLDER_NAMES:
+                out.append(Line(False, "placeholder-or-malformed-id", key, "author %s: placeholder name" % show(name)))
+                break
+    return out
+
+
+def match_record(entry: Entry, records: List[Record]) -> Tuple[Optional[Record], Optional[str]]:
+    doi = ascii_lower(clean_doi(entry.fields.get("doi", "")))
+    if doi:
+        for record in records:
+            if record.doi == doi:
+                return record, "doi " + show(doi)
+    for raw in arxiv_ids(entry.fields):
+        wanted = ascii_lower(strip_version(raw))
+        for record in records:
+            if wanted in record.arxiv:
+                return record, "arXiv id " + show(wanted)
+    title = normalize(entry.fields.get("title", ""))
+    if title:
+        for record in records:
+            if record.title_norm == title:
+                return record, None
+    return None, None
+
+
+def entry_lines(entry: Entry, records: List[Record]) -> Tuple[List[Line], bool]:
+    lines = id_lines(entry)
+    record, via = match_record(entry, records)
+    mismatch = False
+    if record is None:
+        lines.append(Line(False, "not-in-library", entry.key, "no library record has this DOI, arXiv id or title"))
+        return lines, mismatch
+    title = entry.fields.get("title", "")
+    if via is not None and normalize(title) != record.title_norm:
+        lines.append(Line(False, "identifier-mismatch", entry.key,
+                          '%s belongs to "%s", but the entry title is "%s"' % (via, show(record.title), show(title))))
+    if "author" in entry.fields:
+        families = [normalize(family_of(name)) for name in author_names(entry.fields["author"])]
+        if families:
+            absent = len([f for f in families if f not in record.families])
+            if absent * 2 >= len(families):
+                mismatch = True
+                lines.append(Line(False, "author-mismatch", entry.key,
+                                  "%d of %d author family names are not in the library record" % (absent, len(families))))
+    return lines, mismatch
+
+
+def analyze(entries: List[Entry], records: List[Record]) -> List[Line]:
+    out: List[Line] = []
+    mismatches = 0
+    for entry in entries:
+        lines, mismatch = entry_lines(entry, records)
+        out.extend(lines)
+        if mismatch:
+            mismatches += 1
+    if mismatches >= 3:
+        out.append(Line(False, "author-rule-b", "", "%d entries have 50%% or more author family names missing from the library (EMNLP 2026 criterion (b))" % mismatches))
+    return out
