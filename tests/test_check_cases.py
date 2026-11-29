@@ -1,0 +1,286 @@
+import unittest
+
+from bib_library_check.cli import check_texts
+
+LIBRARY = '[\n {\n  "title": "Alpha Study of Rivers",\n  "DOI": "10.1000/alpha.1",\n  "author": [\n   {\n    "family": "Ng",\n    "given": "A"\n   },\n   {\n    "family": "Berg",\n    "given": "B"\n   }\n  ]\n },\n {\n  "title": "Beta Notes on Lakes",\n  "URL": "https://arxiv.org/abs/2403.01234v2",\n  "author": [\n   {\n    "family": "Cole",\n    "given": "C"\n   }\n  ]\n },\n {\n  "title": "Gamma Survey of Seas",\n  "DOI": "10.48550/arXiv.2209.04567",\n  "author": [\n   {\n    "literal": "Sea Group"\n   }\n  ]\n },\n {\n  "title": "Delta Atlas",\n  "author": [\n   {\n    "family": "Dos Santos",\n    "given": "D"\n   }\n  ]\n }\n]\n'
+
+
+class CheckCases(unittest.TestCase):
+    def test_author_lowercase_family_particles(self) -> None:
+        library = '[{"title":"Test Work", "author":[{"family":"von Neumann"}]}]'
+        self.assertEqual(check_texts('@misc{a, title={Test Work}, author={John von Neumann}}', library),
+                         ('summary: 0 findings, 0 info, 1 entries\n', 0))
+        split = '[{"title":"Test Work", "author":[{"family":"Neumann", "non-dropping-particle":"von"}]}]'
+        self.assertEqual(check_texts('@misc{a, title={Test Work}, author={John von Neumann}}', split),
+                         ('summary: 0 findings, 0 info, 1 entries\n', 0))
+        omitted = '[{"title":"Test Work", "author":[{"family":"Neumann"}]}]'
+        self.assertEqual(check_texts('@misc{a, title={Test Work}, author={John von Neumann}}', omitted),
+                         ('summary: 0 findings, 0 info, 1 entries\n', 0))
+        self.assertEqual(check_texts('@misc{a, title={Test Work}, author={John {von} Neumann}}', omitted),
+                         ('summary: 0 findings, 0 info, 1 entries\n', 0))
+        self.assertEqual(check_texts(r'@misc{a, title={Test Work}, author={John {\v{v}an} Neumann}}', omitted),
+                         ('summary: 0 findings, 0 info, 1 entries\n', 0))
+        output, status = check_texts('@misc{a, title={Test Work}, author={John van Neumann}}', split)
+        self.assertEqual(status, 1)
+        self.assertIn('author-mismatch', output)
+
+    def test_corporate_name_never_uses_particle_fallback(self) -> None:
+        library = '[{"title":"Test Work", "author":[{"literal":"Group"}]}]'
+        output, status = check_texts('@misc{a, title={Test Work}, author={{research and Development Group}}}', library)
+        self.assertEqual(status, 1)
+        self.assertIn('author-mismatch', output)
+
+    def test_latex_command_in_given_name_is_not_a_particle(self) -> None:
+        library = '[{"title":"Test Work", "author":[{"family":"Smith"}]}]'
+        for name in (r'{\v S}imon Smith', r'{\AA}se Smith'):
+            self.assertEqual(check_texts('@misc{a, title={Test Work}, author={' + name + '}}', library),
+                             ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_control_in_entry_key_is_not_rendered(self) -> None:
+        output, status = check_texts('@misc{\x1b[2Jkey, title={Unknown Paper}}', LIBRARY)
+        self.assertEqual(status, 1)
+        self.assertNotIn('\x1b', output)
+        self.assertIn('?[2Jkey', output)
+
+    def test_braced_corporate_author_with_and_matches_literal(self) -> None:
+        library = '[{"title":"Research Work", "author":[{"literal":"Research and Development Group"}]}]'
+        bib = '@misc{a, title={Research Work}, author={{Research and Development Group}}}'
+        self.assertEqual(check_texts(bib, library), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+        bib = '@misc{a, title={Research Work}, author={{Research and {Development} Group}}}'
+        self.assertEqual(check_texts(bib, library), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_unrelated_urls_cannot_match_arxiv_identifiers(self) -> None:
+        for url in ('https://notarxiv.org/abs/2403.01234',
+                    'https://example.org/arxiv.org/abs/2403.01234'):
+            bib = '@misc{a, title={Wrong Title}, url={' + url + '}}'
+            output, code = check_texts(bib, LIBRARY)
+            self.assertEqual(code, 1)
+            self.assertIn('not-in-library', output)
+            self.assertNotIn('identifier-mismatch', output)
+
+    def test_very_long_arxiv_versions_do_not_crash(self) -> None:
+        for digits, invalid in [('0' * 5000, True), ('1' * 5000, False)]:
+            bib = '@misc{a, title={Beta Notes on Lakes}, eprint={2403.01234v' + digits + '}}'
+            output, code = check_texts(bib, LIBRARY)
+            self.assertEqual('version v0 is not allowed' in output, invalid)
+            self.assertEqual(code, 1 if invalid else 0)
+
+    def test_check_clean_by_doi_ascii_case_insensitive(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Alpha Study of Rivers}, doi={10.1000/ALPHA.1}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_clean_by_doi_url_form(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Alpha Study of Rivers}, doi={https://doi.org/10.1000/alpha.1}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_identifier_match_without_library_title(self) -> None:
+        library = '[{"DOI":"10.1000/alpha.1"},{"URL":"https://arxiv.org/abs/2403.01234"}]'
+        for bib in ('@misc{a, title={Some Title}, doi={10.1000/alpha.1}}',
+                    '@misc{a, title={Some Title}, eprint={2403.01234}}'):
+            with self.subTest(bib=bib):
+                self.assertEqual(check_texts(bib, library), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_doi_empty_prefix_is_invalid(self) -> None:
+        output, code = check_texts('@misc{a, title={Delta Atlas}, doi={/article}}', LIBRARY)
+        self.assertEqual(code, 1)
+        self.assertIn('empty prefix', output)
+        self.assertNotIn('info non-10-prefix', output)
+
+    def test_check_clean_by_arxiv_id_version_stripped(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Beta Notes on Lakes}, eprint={2403.01234v1}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_clean_by_arxiv_prefix_removed(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Beta Notes on Lakes}, eprint={arXiv:2403.01234}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_clean_by_arxiv_doi(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Gamma Survey of Seas}, doi={10.48550/arXiv.2209.04567}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_clean_by_arxiv_abs_url(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Beta Notes on Lakes}, url={https://arxiv.org/abs/2403.01234}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_clean_by_title_only(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={{Delta} atlas}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_title_normalization_commands_nfkc_case_punctuation(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={\\textit{DELTA}   Atlas!}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_title_match_when_identifiers_match_nothing(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, doi={10.1000/unknown}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_not_in_library(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Something Else}}', LIBRARY), ('a: not-in-library: no library record has this DOI, arXiv id or title\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_not_in_library_without_title(self) -> None:
+        self.assertEqual(check_texts('@misc{a, year={2024}}', LIBRARY), ('a: not-in-library: no library record has this DOI, arXiv id or title\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_identifier_mismatch_doi(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Quantum Gravity for Cats}, doi={10.1000/alpha.1}}', LIBRARY), ('a: identifier-mismatch: doi 10.1000/alpha.1 belongs to "Alpha Study of Rivers", but the entry title is "Quantum Gravity for Cats"\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_identifier_mismatch_arxiv(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Quantum Gravity for Cats}, eprint={2403.01234}}', LIBRARY), ('a: identifier-mismatch: arXiv id 2403.01234 belongs to "Beta Notes on Lakes", but the entry title is "Quantum Gravity for Cats"\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_identifier_mismatch_entry_without_title(self) -> None:
+        self.assertEqual(check_texts('@misc{a, doi={10.1000/alpha.1}}', LIBRARY), ('a: identifier-mismatch: doi 10.1000/alpha.1 belongs to "Alpha Study of Rivers", but the entry title is ""\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_doi_match_wins_over_title_of_another_record(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, doi={10.1000/alpha.1}}', LIBRARY), ('a: identifier-mismatch: doi 10.1000/alpha.1 belongs to "Alpha Study of Rivers", but the entry title is "Delta Atlas"\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_x_run_in_eprint(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, eprint={2305.XXXX}}', LIBRARY), ('a: placeholder-or-malformed-id: eprint 2305.XXXX: placeholder digits (three or more X)\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_x_run_in_doi_lowercase(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, doi={10.1000/xxx}}', LIBRARY), ('a: placeholder-or-malformed-id: doi 10.1000/xxx: placeholder digits (three or more X)\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_x_run_inside_a_word_not_flagged(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, doi={10.1000/abcxxxdef}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_two_x_not_flagged(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, doi={10.1000/xx1}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_arxiv_month_13(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, eprint={2313.01234}}', LIBRARY), ('a: placeholder-or-malformed-id: eprint 2313.01234: month is not 01 to 12\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_arxiv_month_00(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, eprint={2300.01234}}', LIBRARY), ('a: placeholder-or-malformed-id: eprint 2300.01234: month is not 01 to 12\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_arxiv_four_digits_from_1501(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, eprint={2403.123}}', LIBRARY), ('a: placeholder-or-malformed-id: eprint 2403.123: number must have 5 digits from 1501\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_arxiv_five_digits_before_1501(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, eprint={1405.12345}}', LIBRARY), ('a: placeholder-or-malformed-id: eprint 1405.12345: number must have 4 digits from 0704 to 1412\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_arxiv_boundaries_1501_and_1412_ok(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, eprint={1501.12345}}\n\n@misc{b, title={Delta Atlas}, eprint={1412.1234}}\n', LIBRARY), ('summary: 0 findings, 0 info, 2 entries\n', 0))
+
+    def test_check_arxiv_before_0704(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, eprint={0603.01234}}', LIBRARY), ('a: placeholder-or-malformed-id: eprint 0603.01234: arXiv ids start at 0704\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_arxiv_version_v0(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Beta Notes on Lakes}, eprint={2403.01234v0}}', LIBRARY), ('a: placeholder-or-malformed-id: eprint 2403.01234v0: version v0 is not allowed\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_arxiv_version_v3_ok(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Beta Notes on Lakes}, eprint={2403.01234v3}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_eprint_not_an_arxiv_id(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, eprint={abc}}', LIBRARY), ('a: placeholder-or-malformed-id: eprint abc: not an arXiv identifier\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_old_style_month_validation(self) -> None:
+        for month in ('00', '13'):
+            output, code = check_texts('@misc{a, title={Delta Atlas}, eprint={hep-th/99' + month + '999}}', LIBRARY)
+            self.assertEqual(code, 1)
+            self.assertIn('month is not 01 to 12', output)
+        for month in ('01', '12'):
+            output, code = check_texts('@misc{a, title={Delta Atlas}, eprint={hep-th/99' + month + '999}}', LIBRARY)
+            self.assertEqual(code, 0)
+            self.assertIn('info old-style-id', output)
+
+    def test_non_arxiv_eprint_is_not_validated_or_used_to_match(self) -> None:
+        for field in ('archiveprefix', 'eprinttype'):
+            output, code = check_texts('@misc{a, title={Delta Atlas}, eprint={1234567}, ' + field + '={JSTOR}}', LIBRARY)
+            self.assertEqual(code, 0)
+            self.assertNotIn('malformed-id', output)
+            output, code = check_texts('@misc{a, title={Different Title}, eprint={2403.01234}, ' + field + '={JSTOR}}', LIBRARY)
+            self.assertEqual(code, 1)
+            self.assertIn('not-in-library', output)
+        output, code = check_texts('@misc{a, title={Delta Atlas}, eprint={bad}, archiveprefix={ArXiV}}', LIBRARY)
+        self.assertEqual(code, 1)
+        self.assertIn('malformed-id', output)
+        for metadata in ('archiveprefix={{arXiv}}', 'eprinttype={{Ar}{Xiv}}'):
+            output, code = check_texts('@misc{a, title={Delta Atlas}, eprint={bad}, ' + metadata + '}', LIBRARY)
+            self.assertEqual(code, 1)
+            self.assertIn('malformed-id', output)
+
+    def test_check_old_style_id_is_info_only(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, eprint={math.GT/0309136}}', LIBRARY), ('a: info old-style-id: eprint math.GT/0309136 is an old-style arXiv id\nsummary: 0 findings, 1 info, 1 entries\n', 0))
+
+    def test_old_style_zero_version_is_invalid(self) -> None:
+        from bib_library_check.check import id_problem
+        for value in ('hep-th/9901001v0', 'hep-th/9901001v00'):
+            self.assertEqual(id_problem(value), 'version v0 is not allowed')
+        self.assertIsNone(id_problem('hep-th/9901001v01'))
+
+    def test_check_doi_without_slash(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, doi={10.1000lake}}', LIBRARY), ('a: placeholder-or-malformed-id: doi 10.1000lake: DOI has no "/"\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_doi_empty_suffix(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, doi={10.1000/}}', LIBRARY), ('a: placeholder-or-malformed-id: doi 10.1000/: DOI has an empty suffix after "/"\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_doi_with_whitespace(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, doi={10.1000/lake 2024}}', LIBRARY), ('a: placeholder-or-malformed-id: doi 10.1000/lake 2024: DOI has whitespace\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_doi_non_10_prefix_is_info_only(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, doi={11.2000/abc}}', LIBRARY), ('a: info non-10-prefix: doi 11.2000/abc does not start with 10.\nsummary: 0 findings, 1 info, 1 entries\n', 0))
+
+    def test_check_doi_url_prefix_removed_in_message(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, doi={https://doi.org/10.1000}}', LIBRARY), ('a: placeholder-or-malformed-id: doi 10.1000: DOI has no "/"\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_arxiv_doi_with_bad_month(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, doi={10.48550/arXiv.2313.01234}}', LIBRARY), ('a: placeholder-or-malformed-id: doi 10.48550/arXiv.2313.01234: month is not 01 to 12\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_arxiv_url_with_bad_month(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, url={https://arxiv.org/abs/2313.01234}}', LIBRARY), ('a: placeholder-or-malformed-id: url 2313.01234: month is not 01 to 12\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_url_that_is_not_arxiv_ignored(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, url={https://example.org/abs/2313.01234}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_author_placeholder_firstname_lastname(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, author={Firstname Lastname}}', LIBRARY), ('a: placeholder-or-malformed-id: author Firstname Lastname: placeholder name\na: author-mismatch: 1 of 1 author family names are not in the library record\nsummary: 2 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_author_placeholder_comma_form(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, author={Dos Santos, D and Last, First}}', LIBRARY), ('a: placeholder-or-malformed-id: author Last, First: placeholder name\na: author-mismatch: 1 of 2 author family names are not in the library record\nsummary: 2 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_author_placeholder_lowercase_not_flagged(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, author={Dos Santos, D and first last}}', LIBRARY), ('a: author-mismatch: 1 of 2 author family names are not in the library record\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_author_placeholder_only_first_reported(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, author={First Last and Firstname Lastname and Dos Santos, D}}', LIBRARY), ('a: placeholder-or-malformed-id: author First Last: placeholder name\na: author-mismatch: 2 of 3 author family names are not in the library record\nsummary: 2 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_author_all_missing(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Alpha Study of Rivers}, author={Smith, J}}', LIBRARY), ('a: author-mismatch: 1 of 1 author family names are not in the library record\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_author_half_missing_is_flagged(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Alpha Study of Rivers}, author={Ng, A and Zed, Z}}', LIBRARY), ('a: author-mismatch: 1 of 2 author family names are not in the library record\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_author_less_than_half_missing_ok(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Alpha Study of Rivers}, author={Ng, A and Berg, B and Zed, Z}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_author_forms_comma_and_space_ok(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Alpha Study of Rivers}, author={A Ng and Berg, B}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_author_others_ignored(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Alpha Study of Rivers}, author={Ng, A and others}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_author_literal_record_and_braced_name(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Gamma Survey of Seas}, author={{Sea Group}}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_author_multiword_family_by_comma(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, author={Dos Santos, D}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_author_multiword_family_by_space_uses_last_word(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, author={D Dos Santos}}', LIBRARY), ('a: author-mismatch: 1 of 1 author family names are not in the library record\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_author_check_skipped_without_authors(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Alpha Study of Rivers}}', LIBRARY), ('summary: 0 findings, 0 info, 1 entries\n', 0))
+
+    def test_check_author_check_skipped_when_not_in_library(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Nothing Here}, author={Smith, J}}', LIBRARY), ('a: not-in-library: no library record has this DOI, arXiv id or title\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_author_rule_b_three_entries(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Alpha Study of Rivers}, author={X, A}}\n\n@misc{b, title={Beta Notes on Lakes}, author={X, A}}\n\n@misc{c, title={Delta Atlas}, author={X, A}}\n', LIBRARY), ('a: author-mismatch: 1 of 1 author family names are not in the library record\nb: author-mismatch: 1 of 1 author family names are not in the library record\nc: author-mismatch: 1 of 1 author family names are not in the library record\nauthor-rule-b: 3 entries have 50% or more author family names missing from the library (EMNLP 2026 criterion (b))\nsummary: 4 findings, 0 info, 3 entries\n', 1))
+
+    def test_check_author_rule_b_two_entries_no_extra_line(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Alpha Study of Rivers}, author={X, A}}\n\n@misc{b, title={Beta Notes on Lakes}, author={X, A}}\n', LIBRARY), ('a: author-mismatch: 1 of 1 author family names are not in the library record\nb: author-mismatch: 1 of 1 author family names are not in the library record\nsummary: 2 findings, 0 info, 2 entries\n', 1))
+
+    def test_check_output_order_within_an_entry(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Quantum Gravity for Cats}, author={X, A}, eprint={2403.01234v0}, doi={10.1000/alpha.1}}', LIBRARY), ('a: placeholder-or-malformed-id: eprint 2403.01234v0: version v0 is not allowed\na: identifier-mismatch: doi 10.1000/alpha.1 belongs to "Alpha Study of Rivers", but the entry title is "Quantum Gravity for Cats"\na: author-mismatch: 1 of 1 author family names are not in the library record\nsummary: 3 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_long_and_non_ascii_values_are_cut_and_replaced(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, eprint={zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzé}}', LIBRARY), ('a: placeholder-or-malformed-id: eprint zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz...: not an arXiv identifier\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_library_empty_list_nothing_matches(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}}', '[]'), ('a: not-in-library: no library record has this DOI, arXiv id or title\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_library_item_without_fields_never_matches(self) -> None:
+        self.assertEqual(check_texts('@misc{a, year={2024}}', '[{}]'), ('a: not-in-library: no library record has this DOI, arXiv id or title\nsummary: 1 findings, 0 info, 1 entries\n', 1))
+
+    def test_check_findings_and_info_counted_separately(self) -> None:
+        self.assertEqual(check_texts('@misc{a, title={Delta Atlas}, doi={11.2000/abc}}\n\n@misc{b, title={Nope}}\n', LIBRARY), ('a: info non-10-prefix: doi 11.2000/abc does not start with 10.\nb: not-in-library: no library record has this DOI, arXiv id or title\nsummary: 1 findings, 1 info, 2 entries\n', 1))
+
