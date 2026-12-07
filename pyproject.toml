@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bib-library-check"
+version = "0.1.0"
+description = "Offline check of a BibTeX file against a CSL-JSON library: malformed DOIs and arXiv IDs, mismatched titles and authors."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+keywords = ["bibtex", "csl-json", "citations", "references", "doi", "arxiv", "academic-writing", "cli"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering",
+  "Topic :: Text Processing :: Markup :: LaTeX",
+]
+dependencies = []
+
+[project.scripts]
+bib-library-check = "bib_library_check.cli:main_cli"
+
+[project.urls]
+Homepage = "https://github.com/bde-labs/bib-library-check"
+Repository = "https://github.com/bde-labs/bib-library-check"
+Issues = "https://github.com/bde-labs/bib-library-check/issues"
+
+[tool.setuptools.packages.find]
+include = ["bib_library_check*"]
